@@ -14,16 +14,21 @@ import org.vosk.android.RecognitionListener
 import org.vosk.android.SpeechService
 import org.vosk.android.StorageService
 import java.io.IOException
+import java.util.Locale
 
 class MainActivity : Activity(), RecognitionListener {
 
     private lateinit var statusView: TextView
+    private lateinit var scrollView: ScrollView
     private var model: Model? = null
     private var speechService: SpeechService? = null
+    private var isListening = false
+    private val logs = mutableListOf<String>()
 
     companion object {
         private const val REQUEST_RECORD_AUDIO = 1001
         private const val SAMPLE_RATE = 16000.0f
+        private const val MAX_LINES = 40
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -35,7 +40,7 @@ class MainActivity : Activity(), RecognitionListener {
             setPadding(36, 48, 36, 48)
         }
 
-        val scrollView = ScrollView(this).apply {
+        scrollView = ScrollView(this).apply {
             addView(statusView)
         }
         setContentView(scrollView)
@@ -70,7 +75,7 @@ class MainActivity : Activity(), RecognitionListener {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 initVoskModel()
             } else {
-                statusView.text = "Microphone permission denied (enable in App info)"
+                appendLog("Microphone permission denied (enable in App info)")
             }
         }
     }
@@ -81,7 +86,7 @@ class MainActivity : Activity(), RecognitionListener {
             return
         }
 
-        statusView.text = "Unpacking Vosk model (first launch takes a bit)..."
+        appendLog("Unpacking Vosk model...")
 
         StorageService.unpack(
             this,
@@ -90,13 +95,13 @@ class MainActivity : Activity(), RecognitionListener {
             { unpackedModel ->
                 model = unpackedModel
                 runOnUiThread {
-                    statusView.text = "Model ready. Starting microphone..."
+                    appendLog("Model ready. Starting microphone...")
                 }
                 startListening()
             },
             { exception ->
                 runOnUiThread {
-                    statusView.text = "Failed to unpack model: ${exception.message}"
+                    appendLog("Failed to unpack model: ${exception.message}")
                 }
             }
         )
@@ -110,12 +115,48 @@ class MainActivity : Activity(), RecognitionListener {
             speechService = SpeechService(recognizer, SAMPLE_RATE).apply {
                 startListening(this@MainActivity)
             }
+            isListening = true
             runOnUiThread {
-                statusView.text = "Listening offline... speak now."
+                appendLog("Listening offline... say: clear, status, stop, or start")
             }
         } catch (e: IOException) {
+            isListening = false
             runOnUiThread {
-                statusView.text = "Recognizer error: ${e.message}"
+                appendLog("Recognizer error: ${e.message}")
+            }
+        }
+    }
+
+    private fun stopListening() {
+        speechService?.stop()
+        isListening = false
+        appendLog("Action: Stopped listening (say 'start' or reopen to resume)")
+    }
+
+    private fun handleCommand(rawText: String) {
+        val normalized = rawText.trim().lowercase(Locale.US)
+        if (normalized.isEmpty()) return
+
+        appendLog("Heard: $normalized")
+
+        when {
+            normalized == "clear" || normalized.endsWith(" clear") -> {
+                logs.clear()
+                appendLog("Action: Screen cleared")
+            }
+            normalized == "status" || normalized.contains("status") -> {
+                val state = if (isListening) "ACTIVE" else "PAUSED"
+                appendLog("Action: Status -> Mic $state, Model loaded")
+            }
+            normalized == "stop" || normalized.endsWith(" stop") -> {
+                stopListening()
+            }
+            normalized == "start" || normalized == "listen" -> {
+                if (!isListening) {
+                    startListening()
+                } else {
+                    appendLog("Action: Already listening")
+                }
             }
         }
     }
@@ -124,7 +165,8 @@ class MainActivity : Activity(), RecognitionListener {
         val partial = extractJsonField(hypothesis, "partial")
         if (partial.isNotBlank()) {
             runOnUiThread {
-                statusView.text = "Hearing: $partial"
+                val base = logs.joinToString("\n")
+                statusView.text = if (base.isEmpty()) "Hearing: $partial" else "$base\n\nHearing: $partial"
             }
         }
     }
@@ -133,7 +175,7 @@ class MainActivity : Activity(), RecognitionListener {
         val text = extractJsonField(hypothesis, "text")
         if (text.isNotBlank()) {
             runOnUiThread {
-                statusView.text = "Heard: $text"
+                handleCommand(text)
             }
         }
     }
@@ -142,21 +184,31 @@ class MainActivity : Activity(), RecognitionListener {
         val text = extractJsonField(hypothesis, "text")
         if (text.isNotBlank()) {
             runOnUiThread {
-                statusView.text = "Final: $text"
+                handleCommand(text)
             }
         }
     }
 
     override fun onError(exception: Exception?) {
         runOnUiThread {
-            statusView.text = "Voice error: ${exception?.message ?: "unknown"}"
+            appendLog("Voice error: ${exception?.message ?: "unknown"}")
         }
     }
 
     override fun onTimeout() {
         runOnUiThread {
-            statusView.text = "Listening timed out."
+            isListening = false
+            appendLog("Listening timed out.")
         }
+    }
+
+    private fun appendLog(line: String) {
+        logs.add(line)
+        while (logs.size > MAX_LINES) {
+            logs.removeAt(0)
+        }
+        statusView.text = logs.joinToString("\n")
+        scrollView.post { scrollView.fullScroll(ScrollView.FOCUS_DOWN) }
     }
 
     private fun extractJsonField(json: String?, key: String): String {
@@ -174,6 +226,7 @@ class MainActivity : Activity(), RecognitionListener {
         speechService = null
         model?.close()
         model = null
+        isListening = false
         super.onDestroy()
     }
 }
